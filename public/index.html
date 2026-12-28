@@ -1,74 +1,676 @@
-<!DOCTYPE html>
-<html lang="it"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>CoCode</title>
-<style>
-*{box-sizing:border-box}body{margin:0;font-family:system-ui,sans-serif;background:#fff6df;color:#32210f}
-input,button{padding:12px;border-radius:10px;border:2px solid #d99b1c;font-size:1rem;min-width:0}button{background:#c0441c;border-color:#c0441c;color:#fff;cursor:pointer}
-.card{max-width:340px;margin:6vh auto;display:grid;gap:10px;padding:16px;text-align:center}
-.av{width:180px;height:180px;border-radius:50%;background:#fff;object-fit:cover;margin:auto;display:block}.salta{animation:s .5s 2}@keyframes s{50%{transform:translateY(-20px)}}
-#chat{display:grid;grid-template-columns:300px 1fr;height:100dvh}aside{background:#ffe7a8;padding:12px;overflow:auto}
-main{display:flex;flex-direction:column;min-height:0;padding:12px}#log{flex:1;overflow:auto}#log p{background:#fff;padding:8px 12px;border-radius:12px;white-space:pre-wrap;overflow-wrap:anywhere}#log p.c{background:#ffd34d}
-#f{display:flex;gap:8px}#t{flex:1}li{margin:8px 0}li.f{text-decoration:line-through;opacity:.5}[hidden]{display:none!important}
-@media(max-width:700px){#chat{grid-template-columns:1fr;grid-template-rows:40dvh 60dvh}.av{width:110px;height:110px}}
-</style></head><body>
-<div id="login" class="card" hidden><h1>CoCode</h1><input id="u" placeholder="Nome utente" autocomplete="username"><input id="p" type="password" placeholder="Password (min. 8)" autocomplete="current-password"><button id="in">Accedi</button><button id="reg">Crea account</button></div>
-<div id="home" class="card" hidden><h2>Le tue stanze</h2><div id="list" class="card"></div><input id="rn" placeholder="Nome nuova stanza"><button id="new">Crea stanza</button></div>
-<div id="chat" hidden>
-<aside><a href="/">← Stanze</a><div id="pollo"><video class="av" src="coccode.mp4" autoplay loop muted playsinline></video></div><button id="inv">Copia link d’invito</button><div id="uova"></div><h3>Compiti</h3><ul id="tasks"></ul></aside>
-<main><div id="log"></div><form id="f"><input id="t" placeholder="Scrivi… @CoCode chiama il pollo" maxlength="1000" autocomplete="off"><button>Invia</button></form></main>
-</div>
-<script>
-const $ = id => document.getElementById(id), code = new URLSearchParams(location.search).get('stanza');
-let token = localStorage.token, ws, seen = null, audio;
-const api = async (p, b) => { const r = await fetch('/api/' + p, { method: 'POST', body: JSON.stringify({ token, ...b }) }); const d = await r.json(); if (!r.ok) throw new Error(d.errore || 'Errore'); return d; };
-const el = (tag, text) => Object.assign(document.createElement(tag), { textContent: text });
-async function auth(kind) {
-  try { token = localStorage.token = (await api(kind, { user: $('u').value, pw: $('p').value })).token; start(); }
-  catch (e) { alert(e.message); }
-}
-$('in').onclick = () => auth('accedi'); $('reg').onclick = () => auth('registra');
-$('new').onclick = async () => location.search = '?stanza=' + (await api('nuova', { name: $('rn').value })).code;
-$('inv').onclick = () => navigator.clipboard.writeText(location.href).then(() => $('inv').textContent = 'Link copiato!');
-function coccode() {
-  $('pollo').classList.remove('salta'); void $('pollo').offsetWidth; $('pollo').classList.add('salta');
-  if (!audio) return;
-  [0, .13, .26].forEach((q, i) => {
-    const o = audio.createOscillator(), g = audio.createGain(), s = audio.currentTime + q, d = i === 2 ? .3 : .09;
-    o.type = 'sawtooth'; o.frequency.setValueAtTime(i === 2 ? 800 : 500, s); o.frequency.exponentialRampToValueAtTime(350, s + d);
-    g.gain.setValueAtTime(.08, s); g.gain.exponentialRampToValueAtTime(.001, s + d);
-    o.connect(g).connect(audio.destination); o.start(s); o.stop(s + d);
-  });
-}
-function render(r) {
-  $('log').replaceChildren(...r.msgs.map(m => { const p = el('p', `${m.name}: ${m.text}`); if (m.name === 'CoCode') p.className = 'c'; return p; }));
-  $('log').scrollTop = 1e9;
-  $('tasks').replaceChildren(...r.tasks.map(t => {
-    const li = el('li', `${t.testo} (${t.chi}${t.scadenza ? ', ' + t.scadenza : ''}) `);
-    if (t.fatto) li.className = 'f'; else { const b = el('button', '✓'); b.onclick = () => ws.send(JSON.stringify({ fatto: t.id })); li.append(b); }
-    return li;
-  }));
-  $('uova').textContent = '🥚'.repeat(r.tasks.filter(t => t.fatto).length);
-  const n = JSON.stringify(r.msgs.filter(m => m.name === 'CoCode').slice(-1));
-  if (seen !== null && n !== seen) coccode();
-  seen = n;
-}
-function connect() {
-  ws = new WebSocket(`${location.protocol === 'https:' ? 'wss' : 'ws'}://${location.host}/api/ws?stanza=${encodeURIComponent(code)}&token=${token}`);
-  ws.onmessage = e => render(JSON.parse(e.data));
-  ws.onclose = () => setTimeout(connect, 3000);
-}
-$('f').onsubmit = e => { e.preventDefault(); audio = audio || new AudioContext(); if (ws.readyState === 1 && $('t').value.trim()) { ws.send(JSON.stringify({ text: $('t').value })); $('t').value = ''; } };
-async function start() {
-  $('login').hidden = !!token;
-  if (!token) return;
-  let rooms;
-  try { rooms = await api('stanze'); } catch { token = ''; delete localStorage.token; return start(); }
-  if (code) { $('chat').hidden = false; connect(); }
-  else { $('home').hidden = false; $('list').replaceChildren(...Object.entries(rooms).map(([c, n]) => { const a = el('a', n); a.href = '?stanza=' + c; return a; })); }
-}
-fetch('pollo.glb', { method: 'HEAD' }).then(r => {
-  if (!r.ok) return;
-  document.head.append(Object.assign(el('script'), { type: 'module', src: 'https://cdn.jsdelivr.net/npm/@google/model-viewer@4.0.0/dist/model-viewer.min.js' }));
-  $('pollo').innerHTML = '<model-viewer class="av" src="pollo.glb" camera-controls auto-rotate></model-viewer>';
-});
-start();
-</script></body></html>
+<!doctype html>
+<html lang="it">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+    <meta name="color-scheme" content="light dark" />
+    <meta name="description" content="CoCode — accedi o crea il tuo account." />
+    <link rel="icon" href="data:," />
+    <title>CoCode</title>
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <link href="https://fonts.googleapis.com/css2?family=Bricolage+Grotesque:opsz,wght@12..96,500;12..96,600;12..96,700;12..96,800&family=Instrument+Sans:ital,wght@0,400;0,500;0,600;0,700;1,400&display=swap" rel="stylesheet" />
+    <style>
+      :root {
+        color-scheme: light dark;
+        /* Alba digitale: porcellana calda, prugna, indaco polveroso, albicocca */
+        --bg: #faf5ee;
+        --bg-2: #f3ecf7;
+        --card: rgba(255, 252, 247, 0.88);
+        --card-border: rgba(86, 82, 168, 0.18);
+        --ink: #2d2338;
+        --muted: #6f6484;
+        --primary: #5652a8;
+        --primary-2: #6d68c4;
+        --primary-ink: #ffffff;
+        --periwinkle: #8f9bff;
+        --lavender: #dcd8ff;
+        --accent-soft: #ece9fb;
+        --apricot: #f4a261;
+        --coral: #ee7b6b;
+        --field: #fffdf9;
+        --field-border: #d8d2e8;
+        --field-border-hover: #b3a9d6;
+        --error: #b44a3c;
+        --error-bg: #fdeee9;
+        --success: #45419a;
+        --success-bg: #e9e6fb;
+        --shadow: 0 30px 64px -28px rgba(45, 35, 56, 0.32), 0 6px 20px -8px rgba(86, 82, 168, 0.22);
+        --glow-a: rgba(220, 216, 255, 0.75);
+        --glow-b: rgba(244, 162, 97, 0.34);
+        --glow-c: rgba(143, 155, 255, 0.4);
+        --arch-a: #e6e1fb;
+        --arch-b: #fbe9d9;
+        --rooster: #2d2338;
+        --rooster-eye: #faf5ee;
+        --font-text: "Instrument Sans", "Segoe UI", system-ui, -apple-system, "Helvetica Neue", Arial, sans-serif;
+        --font-display: "Bricolage Grotesque", "Instrument Sans", "Segoe UI", system-ui, sans-serif;
+      }
+
+      @media (prefers-color-scheme: dark) {
+        :root {
+          /* Prugna notturno e pervinca */
+          --bg: #17121f;
+          --bg-2: #1e1730;
+          --card: rgba(34, 26, 48, 0.88);
+          --card-border: rgba(143, 155, 255, 0.24);
+          --ink: #f1ecfa;
+          --muted: #b3a8cc;
+          --primary: #9aa5ff;
+          --primary-2: #b3baff;
+          --primary-ink: #1b1530;
+          --periwinkle: #8f9bff;
+          --lavender: #4a4270;
+          --accent-soft: #2c2444;
+          --field: #211936;
+          --field-border: #453a66;
+          --field-border-hover: #5f5190;
+          --error: #f5a08f;
+          --error-bg: rgba(180, 74, 60, 0.18);
+          --success: #c3c9ff;
+          --success-bg: rgba(86, 82, 168, 0.28);
+          --shadow: 0 30px 64px -28px rgba(0, 0, 0, 0.7), 0 6px 20px -8px rgba(0, 0, 0, 0.45);
+          --glow-a: rgba(86, 82, 168, 0.5);
+          --glow-b: rgba(244, 162, 97, 0.2);
+          --glow-c: rgba(143, 155, 255, 0.32);
+          --arch-a: #2c2150;
+          --arch-b: #4a2f3d;
+          --rooster: #f1ecfa;
+          --rooster-eye: #2d2338;
+        }
+      }
+
+      * { box-sizing: border-box; }
+
+      html, body { height: 100%; }
+
+      body {
+        margin: 0;
+        font-family: var(--font-text);
+        color: var(--ink);
+        background: linear-gradient(168deg, var(--bg) 0%, var(--bg-2) 72%, var(--bg) 130%);
+        padding-bottom: max(env(safe-area-inset-bottom, 0px), var(--bottom-padding, 0px));
+        overflow-x: hidden;
+        -webkit-font-smoothing: antialiased;
+      }
+
+      /* Alba: alone caldo all'orizzonte, archi concentrici, nebbia lavanda */
+      .backdrop {
+        position: fixed;
+        inset: 0;
+        overflow: hidden;
+        pointer-events: none;
+        z-index: 0;
+      }
+      .glow {
+        position: absolute;
+        border-radius: 50%;
+        filter: blur(64px);
+        will-change: transform;
+      }
+      .glow-a {
+        width: 58vmax; height: 58vmax;
+        left: -20vmax; top: -26vmax;
+        background: radial-gradient(circle at 40% 40%, var(--glow-a), transparent 68%);
+        animation: drift-a 30s ease-in-out infinite alternate;
+      }
+      .glow-b {
+        width: 64vmax; height: 64vmax;
+        left: 50%; bottom: -44vmax;
+        margin-left: -32vmax;
+        background: radial-gradient(circle at 50% 42%, var(--glow-b), transparent 66%);
+        animation: sunrise 36s ease-in-out infinite alternate;
+      }
+      .glow-c {
+        width: 40vmax; height: 40vmax;
+        right: -14vmax; top: 6vmax;
+        background: radial-gradient(circle at 55% 45%, var(--glow-c), transparent 68%);
+        animation: drift-b 34s ease-in-out infinite alternate;
+      }
+      /* Archi dell'orizzonte, come sole che sorge dietro la card */
+      .horizon {
+        position: absolute;
+        left: 50%;
+        bottom: -62vmax;
+        width: 124vmax;
+        height: 124vmax;
+        margin-left: -62vmax;
+        border-radius: 50%;
+        border: 1.5px solid color-mix(in srgb, var(--periwinkle) 38%, transparent);
+        animation: sunrise 36s ease-in-out infinite alternate;
+      }
+      .horizon::before,
+      .horizon::after {
+        content: "";
+        position: absolute;
+        border-radius: 50%;
+      }
+      .horizon::before {
+        inset: 7vmax;
+        border: 1.5px solid color-mix(in srgb, var(--apricot) 42%, transparent);
+      }
+      .horizon::after {
+        inset: 15vmax;
+        border: 1.5px dashed color-mix(in srgb, var(--periwinkle) 30%, transparent);
+      }
+      @keyframes drift-a {
+        from { transform: translate(0, 0) scale(1); }
+        to   { transform: translate(6vmax, 4vmax) scale(1.08); }
+      }
+      @keyframes drift-b {
+        from { transform: translate(0, 0) scale(1.05); }
+        to   { transform: translate(-5vmax, 5vmax) scale(0.96); }
+      }
+      @keyframes sunrise {
+        from { transform: translateY(1.6vmax); }
+        to   { transform: translateY(-1.2vmax); }
+      }
+
+      main {
+        position: relative;
+        z-index: 1;
+        min-height: 100dvh;
+        display: grid;
+        place-items: center;
+        padding: 32px 16px;
+      }
+
+      .card {
+        position: relative;
+        width: min(424px, 100%);
+        background: var(--card);
+        border: 1px solid var(--card-border);
+        /* Angolo asimmetrico: editoriale, non il solito riquadro SaaS */
+        border-radius: 36px 36px 36px 10px;
+        box-shadow: var(--shadow);
+        backdrop-filter: blur(14px);
+        -webkit-backdrop-filter: blur(14px);
+        padding: clamp(30px, 6vw, 44px) clamp(24px, 6vw, 40px) clamp(28px, 5vw, 38px);
+        animation: rise 0.7s cubic-bezier(0.22, 0.9, 0.3, 1) both;
+      }
+      /* Filo d'alba sul bordo superiore */
+      .card::before {
+        content: "";
+        position: absolute;
+        top: -1px;
+        left: 40px;
+        right: 40px;
+        height: 4px;
+        border-radius: 0 0 6px 6px;
+        background: linear-gradient(90deg, var(--primary), var(--periwinkle) 45%, var(--apricot) 82%, var(--coral));
+      }
+      @keyframes rise {
+        from { opacity: 0; transform: translateY(16px); }
+        to   { opacity: 1; transform: translateY(0); }
+      }
+      .card.shake { animation: shake 0.4s ease; }
+      @keyframes shake {
+        0%, 100% { transform: translateX(0); }
+        25% { transform: translateX(-6px); }
+        55% { transform: translateX(5px); }
+        80% { transform: translateX(-3px); }
+      }
+
+      .brand {
+        display: flex;
+        flex-direction: column;
+        align-items: center;
+        text-align: center;
+        margin-bottom: 30px;
+      }
+
+      /* Finestra ad arco: il gallo davanti al sole che sorge */
+      .mascot {
+        width: 138px;
+        height: 156px;
+        border-radius: 999px 999px 20px 20px;
+        display: grid;
+        place-items: end center;
+        overflow: hidden;
+        background: linear-gradient(180deg, var(--arch-a) 0%, var(--arch-b) 96%);
+        border: 1px solid var(--card-border);
+        margin-bottom: 20px;
+      }
+      .mascot svg {
+        width: 128px;
+        height: 146px;
+        display: block;
+        animation: bob 5.5s ease-in-out infinite;
+        transform-origin: 50% 88%;
+      }
+      @keyframes bob {
+        0%, 100% { transform: translateY(0) rotate(0deg); }
+        50% { transform: translateY(-2.5px) rotate(-1deg); }
+      }
+      .r-body { fill: var(--rooster); }
+      .r-eye { fill: var(--rooster-eye); }
+      .r-comb { fill: var(--coral); }
+      .r-beak { fill: var(--apricot); }
+      .r-tail-a { stroke: var(--periwinkle); }
+      .r-tail-b { stroke: var(--primary); }
+      .r-tail-c { stroke: color-mix(in srgb, var(--periwinkle) 55%, var(--lavender)); }
+      .r-wing { stroke: var(--periwinkle); }
+      .r-leg { stroke: var(--rooster); }
+      .r-ground { stroke: color-mix(in srgb, var(--primary) 45%, transparent); }
+
+      h1 {
+        font-family: var(--font-display);
+        font-size: clamp(2.15rem, 8.5vw, 2.65rem);
+        font-weight: 750;
+        letter-spacing: -0.015em;
+        line-height: 1.02;
+        margin: 0;
+      }
+      h1 .co { color: var(--primary); }
+      h1 .dot { color: var(--coral); }
+
+      form { display: grid; gap: 18px; }
+
+      .field { display: grid; gap: 8px; }
+
+      label {
+        font-family: var(--font-display);
+        font-size: 0.92rem;
+        font-weight: 650;
+        letter-spacing: 0.015em;
+        color: var(--ink);
+      }
+      label .hint {
+        font-family: var(--font-text);
+        font-weight: 500;
+        font-size: 0.84rem;
+        color: var(--muted);
+      }
+
+      .input-wrap { position: relative; }
+
+      input {
+        width: 100%;
+        min-height: 54px;
+        font: inherit;
+        font-size: 1rem;
+        font-weight: 500;
+        color: var(--ink);
+        background: var(--field);
+        border: 1.5px solid var(--field-border);
+        border-radius: 16px 16px 16px 6px;
+        padding: 14px 16px;
+        outline: none;
+        transition: border-color 0.2s ease, box-shadow 0.2s ease, background 0.2s ease;
+      }
+      input::placeholder { color: var(--muted); opacity: 0.75; font-weight: 400; }
+      input:hover { border-color: var(--field-border-hover); }
+      input:focus {
+        border-color: var(--primary);
+        box-shadow: 0 0 0 4px color-mix(in srgb, var(--periwinkle) 38%, transparent);
+      }
+      input[aria-invalid="true"] {
+        border-color: var(--error);
+      }
+      input[aria-invalid="true"]:focus {
+        box-shadow: 0 0 0 4px color-mix(in srgb, var(--error) 22%, transparent);
+      }
+      .input-wrap input { padding-right: 52px; }
+
+      .toggle-pw {
+        position: absolute;
+        top: 50%;
+        right: 6px;
+        transform: translateY(-50%);
+        width: 42px;
+        height: 42px;
+        display: grid;
+        place-items: center;
+        border: 0;
+        border-radius: 12px;
+        background: transparent;
+        color: var(--muted);
+        cursor: pointer;
+        transition: color 0.2s ease, background 0.2s ease;
+      }
+      .toggle-pw:hover { color: var(--primary); background: var(--accent-soft); }
+      .toggle-pw:focus-visible {
+        outline: 2px solid var(--primary);
+        outline-offset: 2px;
+      }
+      .toggle-pw svg { width: 21px; height: 21px; display: block; }
+      .toggle-pw .eye-off { display: none; }
+      .toggle-pw[aria-pressed="true"] .eye { display: none; }
+      .toggle-pw[aria-pressed="true"] .eye-off { display: block; }
+
+      /* Misuratore lunghezza password: dall'albicocca all'indaco */
+      .meter {
+        display: flex;
+        align-items: center;
+        gap: 10px;
+        min-height: 18px;
+      }
+      .meter-track {
+        flex: 1;
+        height: 5px;
+        border-radius: 999px;
+        background: var(--accent-soft);
+        overflow: hidden;
+      }
+      .meter-fill {
+        height: 100%;
+        width: 0%;
+        border-radius: 999px;
+        background: linear-gradient(90deg, var(--apricot), var(--coral));
+        transition: width 0.35s cubic-bezier(0.22, 0.9, 0.3, 1), background 0.3s ease;
+      }
+      .meter-fill.ready { background: linear-gradient(90deg, var(--periwinkle), var(--primary)); }
+      .meter-text {
+        font-size: 0.78rem;
+        font-weight: 600;
+        color: var(--muted);
+        white-space: nowrap;
+        transition: color 0.2s ease;
+      }
+      .meter-text.ready { color: var(--success); }
+
+      .field-error {
+        display: none;
+        font-size: 0.84rem;
+        font-weight: 600;
+        color: var(--error);
+        line-height: 1.4;
+        margin: 0;
+      }
+      .field-error.show { display: block; animation: rise 0.3s ease both; }
+
+      .actions { display: grid; gap: 12px; margin-top: 4px; }
+
+      button.action {
+        font-family: var(--font-display);
+        font-size: 1.02rem;
+        font-weight: 700;
+        letter-spacing: 0.015em;
+        min-height: 54px;
+        border-radius: 16px 16px 16px 6px;
+        cursor: pointer;
+        transition: transform 0.18s ease, box-shadow 0.25s ease, background 0.25s ease, border-color 0.2s ease, color 0.2s ease;
+      }
+      button.action:focus-visible {
+        outline: 2px solid var(--primary);
+        outline-offset: 3px;
+      }
+      button.action:active { transform: translateY(1px) scale(0.995); }
+
+      .btn-primary {
+        border: 0;
+        color: var(--primary-ink);
+        background: linear-gradient(120deg, var(--primary-2), var(--primary) 62%);
+        box-shadow: 0 14px 26px -12px color-mix(in srgb, var(--primary) 72%, transparent);
+      }
+      .btn-primary:hover {
+        transform: translateY(-1.5px);
+        box-shadow: 0 18px 32px -12px color-mix(in srgb, var(--primary) 78%, transparent);
+      }
+
+      .btn-secondary {
+        background: transparent;
+        color: var(--primary);
+        border: 1.5px solid color-mix(in srgb, var(--primary) 48%, transparent);
+      }
+      .btn-secondary:hover {
+        background: var(--accent-soft);
+        border-color: var(--primary);
+        transform: translateY(-1.5px);
+      }
+
+      .status {
+        display: none;
+        border-radius: 14px 14px 14px 6px;
+        padding: 13px 16px;
+        font-size: 0.9rem;
+        font-weight: 600;
+        line-height: 1.45;
+      }
+      .status.show { display: block; animation: rise 0.35s ease both; }
+      .status.success { background: var(--success-bg); color: var(--success); }
+      .status.error { background: var(--error-bg); color: var(--error); }
+
+      @media (max-width: 420px) {
+        main { padding: 20px 14px; align-items: start; padding-top: clamp(20px, 6dvh, 56px); }
+        .card { border-radius: 30px 30px 30px 10px; }
+        .mascot { width: 124px; height: 142px; }
+        .mascot svg { width: 115px; height: 132px; }
+      }
+
+      @media (prefers-reduced-motion: reduce) {
+        .glow, .horizon, .mascot svg, .card { animation: none; }
+        * { transition-duration: 0.01ms !important; }
+      }
+    </style>
+  </head>
+  <body>
+    <div class="backdrop" aria-hidden="true">
+      <div class="glow glow-a"></div>
+      <div class="glow glow-c"></div>
+      <div class="glow glow-b"></div>
+      <div class="horizon"></div>
+    </div>
+
+    <main>
+      <section class="card" id="card" aria-labelledby="title">
+        <div class="brand">
+          <div class="mascot" aria-hidden="true">
+            <!-- Gallo astratto in profilo, davanti al sole che sorge -->
+            <svg viewBox="0 0 140 160" role="img" aria-label="Mascotte gallo di CoCode">
+              <defs>
+                <linearGradient id="sun" x1="0" y1="0" x2="0" y2="1">
+                  <stop offset="0" stop-color="#f4a261"/>
+                  <stop offset="1" stop-color="#ee7b6b"/>
+                </linearGradient>
+              </defs>
+              <!-- Sole nascente -->
+              <circle cx="70" cy="72" r="40" fill="url(#sun)" opacity="0.92"/>
+              <!-- Coda: tre archi a pennello -->
+              <path class="r-tail-a" d="M54 108 C32 104 19 86 21 60" fill="none" stroke-width="9" stroke-linecap="round"/>
+              <path class="r-tail-b" d="M58 101 C40 91 34 70 42 49" fill="none" stroke-width="9" stroke-linecap="round"/>
+              <path class="r-tail-c" d="M63 97 C51 83 51 64 61 47" fill="none" stroke-width="8" stroke-linecap="round"/>
+              <!-- Corpo -->
+              <path class="r-body" d="M44 118 C44 98 60 86 78 88 C96 90 106 102 104 116 C102 130 88 138 70 137 C54 136 44 130 44 118 Z"/>
+              <!-- Ala -->
+              <path class="r-wing" d="M54 114 C62 104 76 100 88 105" fill="none" stroke-width="4" stroke-linecap="round"/>
+              <!-- Testa -->
+              <circle class="r-body" cx="96" cy="73" r="15"/>
+              <!-- Cresta corallo -->
+              <circle class="r-comb" cx="84" cy="59" r="7"/>
+              <circle class="r-comb" cx="94" cy="52" r="8"/>
+              <circle class="r-comb" cx="104" cy="59" r="7"/>
+              <!-- Bargiglio -->
+              <ellipse class="r-comb" cx="106" cy="90" rx="4.6" ry="8" transform="rotate(14 106 90)"/>
+              <!-- Becco albicocca -->
+              <path class="r-beak" d="M109 68 L127 75 L109 83 C111 78 111 73 109 68 Z"/>
+              <!-- Occhio -->
+              <circle class="r-eye" cx="100" cy="71" r="2.9"/>
+              <!-- Zampe e linea d'orizzonte -->
+              <path class="r-leg" d="M66 136 v7 M61 146 h10 M82 136 v7 M77 146 h10" fill="none" stroke-width="3" stroke-linecap="round"/>
+              <path class="r-ground" d="M16 150 H124" fill="none" stroke-width="2.5" stroke-linecap="round"/>
+            </svg>
+          </div>
+          <h1 id="title"><span class="co">Co</span>Code<span class="dot">.</span></h1>
+        </div>
+
+        <form id="auth-form" novalidate>
+          <div class="field">
+            <label for="username">Nome utente</label>
+            <input
+              id="username"
+              name="username"
+              type="text"
+              autocomplete="username"
+              autocapitalize="none"
+              spellcheck="false"
+              placeholder="Nome utente"
+              aria-describedby="username-error"
+            />
+            <p class="field-error" id="username-error" role="alert"></p>
+          </div>
+
+          <div class="field">
+            <label for="password">Password <span class="hint">(min. 8)</span></label>
+            <div class="input-wrap">
+              <input
+                id="password"
+                name="password"
+                type="password"
+                autocomplete="current-password"
+                placeholder="Password (min. 8)"
+                aria-describedby="password-error password-meter-text"
+              />
+              <button
+                type="button"
+                class="toggle-pw"
+                id="toggle-pw"
+                aria-pressed="false"
+                aria-label="Mostra password"
+              >
+                <svg class="eye" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                  <path d="M2.5 12S6 5.5 12 5.5 21.5 12 21.5 12 18 18.5 12 18.5 2.5 12 2.5 12Z"/>
+                  <circle cx="12" cy="12" r="3.2"/>
+                </svg>
+                <svg class="eye-off" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                  <path d="M4 4l16 16"/>
+                  <path d="M9.9 6.2A9.6 9.6 0 0 1 12 6c6 0 9.5 6 9.5 6a17.6 17.6 0 0 1-3.3 3.7M6 8.2A16.9 16.9 0 0 0 2.5 12S6 18 12 18c1.2 0 2.3-.3 3.3-.7"/>
+                  <path d="M9.9 9.9a3.2 3.2 0 0 0 4.2 4.2"/>
+                </svg>
+              </button>
+            </div>
+            <div class="meter" aria-hidden="false">
+              <div class="meter-track" aria-hidden="true">
+                <div class="meter-fill" id="meter-fill"></div>
+              </div>
+              <span class="meter-text" id="password-meter-text">0 / 8 caratteri</span>
+            </div>
+            <p class="field-error" id="password-error" role="alert"></p>
+          </div>
+
+          <div class="status" id="status" role="status" aria-live="polite"></div>
+
+          <div class="actions">
+            <button type="submit" class="action btn-primary" id="btn-login">Accedi</button>
+            <button type="button" class="action btn-secondary" id="btn-register">Crea account</button>
+          </div>
+        </form>
+      </section>
+    </main>
+
+    <script>
+      (function () {
+        var form = document.getElementById("auth-form");
+        var card = document.getElementById("card");
+        var username = document.getElementById("username");
+        var password = document.getElementById("password");
+        var usernameError = document.getElementById("username-error");
+        var passwordError = document.getElementById("password-error");
+        var status = document.getElementById("status");
+        var meterFill = document.getElementById("meter-fill");
+        var meterText = document.getElementById("password-meter-text");
+        var togglePw = document.getElementById("toggle-pw");
+        var btnRegister = document.getElementById("btn-register");
+
+        function setError(input, errorEl, message) {
+          if (message) {
+            errorEl.textContent = message;
+            errorEl.classList.add("show");
+            input.setAttribute("aria-invalid", "true");
+          } else {
+            errorEl.textContent = "";
+            errorEl.classList.remove("show");
+            input.removeAttribute("aria-invalid");
+          }
+          return !message;
+        }
+
+        function validateUsername() {
+          var value = username.value.trim();
+          if (!value) return setError(username, usernameError, "Inserisci il tuo nome utente.");
+          if (value.length < 3) return setError(username, usernameError, "Il nome utente deve avere almeno 3 caratteri.");
+          if (/\s/.test(value)) return setError(username, usernameError, "Il nome utente non può contenere spazi.");
+          return setError(username, usernameError, "");
+        }
+
+        function validatePassword() {
+          var value = password.value;
+          if (!value) return setError(password, passwordError, "Inserisci la password.");
+          if (value.length < 8) {
+            return setError(password, passwordError, "La password deve avere almeno 8 caratteri (ora ne ha " + value.length + ").");
+          }
+          return setError(password, passwordError, "");
+        }
+
+        function updateMeter() {
+          var len = password.value.length;
+          var pct = Math.min(100, (len / 8) * 100);
+          meterFill.style.width = pct + "%";
+          var ready = len >= 8;
+          meterFill.classList.toggle("ready", ready);
+          meterText.classList.toggle("ready", ready);
+          meterText.textContent = ready ? "Lunghezza ok ✓" : len + " / 8 caratteri";
+        }
+
+        function showStatus(kind, message) {
+          status.className = "status show " + kind;
+          status.textContent = message;
+        }
+
+        function clearStatus() {
+          status.className = "status";
+          status.textContent = "";
+        }
+
+        function attempt(action) {
+          clearStatus();
+          var userOk = validateUsername();
+          var passOk = validatePassword();
+          if (!userOk || !passOk) {
+            card.classList.remove("shake");
+            void card.offsetWidth; // riavvia l'animazione
+            card.classList.add("shake");
+            (userOk ? password : username).focus();
+            return;
+          }
+          // Interazione dimostrativa: nessuna credenziale viene inviata o salvata.
+          if (action === "register") {
+            showStatus("success", "Dati validi per “" + username.value.trim() + "”. La creazione dell'account sarà attiva quando CoCode sarà collegato al suo servizio.");
+          } else {
+            showStatus("success", "Dati validi. Bentornato, " + username.value.trim() + " — l'accesso sarà attivo quando CoCode sarà collegato al suo servizio.");
+          }
+        }
+
+        form.addEventListener("submit", function (event) {
+          event.preventDefault();
+          attempt("login");
+        });
+
+        btnRegister.addEventListener("click", function () {
+          attempt("register");
+        });
+
+        username.addEventListener("input", function () {
+          if (usernameError.classList.contains("show")) validateUsername();
+          clearStatus();
+        });
+
+        password.addEventListener("input", function () {
+          updateMeter();
+          if (passwordError.classList.contains("show")) validatePassword();
+          clearStatus();
+        });
+
+        togglePw.addEventListener("click", function () {
+          var showing = password.type === "text";
+          password.type = showing ? "password" : "text";
+          togglePw.setAttribute("aria-pressed", String(!showing));
+          togglePw.setAttribute("aria-label", showing ? "Mostra password" : "Nascondi password");
+          password.focus();
+        });
+
+        updateMeter();
+      })();
+    </script>
+  </body>
+</html>
