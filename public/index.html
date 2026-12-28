@@ -1,0 +1,74 @@
+<!DOCTYPE html>
+<html lang="it"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>CoCode</title>
+<style>
+*{box-sizing:border-box}body{margin:0;font-family:system-ui,sans-serif;background:#fff6df;color:#32210f}
+input,button{padding:12px;border-radius:10px;border:2px solid #d99b1c;font-size:1rem;min-width:0}button{background:#c0441c;border-color:#c0441c;color:#fff;cursor:pointer}
+.card{max-width:340px;margin:6vh auto;display:grid;gap:10px;padding:16px;text-align:center}
+.av{width:180px;height:180px;border-radius:50%;background:#fff;object-fit:cover;margin:auto;display:block}.salta{animation:s .5s 2}@keyframes s{50%{transform:translateY(-20px)}}
+#chat{display:grid;grid-template-columns:300px 1fr;height:100dvh}aside{background:#ffe7a8;padding:12px;overflow:auto}
+main{display:flex;flex-direction:column;min-height:0;padding:12px}#log{flex:1;overflow:auto}#log p{background:#fff;padding:8px 12px;border-radius:12px;white-space:pre-wrap;overflow-wrap:anywhere}#log p.c{background:#ffd34d}
+#f{display:flex;gap:8px}#t{flex:1}li{margin:8px 0}li.f{text-decoration:line-through;opacity:.5}[hidden]{display:none!important}
+@media(max-width:700px){#chat{grid-template-columns:1fr;grid-template-rows:40dvh 60dvh}.av{width:110px;height:110px}}
+</style></head><body>
+<div id="login" class="card" hidden><h1>CoCode</h1><input id="u" placeholder="Nome utente" autocomplete="username"><input id="p" type="password" placeholder="Password (min. 8)" autocomplete="current-password"><button id="in">Accedi</button><button id="reg">Crea account</button></div>
+<div id="home" class="card" hidden><h2>Le tue stanze</h2><div id="list" class="card"></div><input id="rn" placeholder="Nome nuova stanza"><button id="new">Crea stanza</button></div>
+<div id="chat" hidden>
+<aside><a href="/">← Stanze</a><div id="pollo"><video class="av" src="coccode.mp4" autoplay loop muted playsinline></video></div><button id="inv">Copia link d’invito</button><div id="uova"></div><h3>Compiti</h3><ul id="tasks"></ul></aside>
+<main><div id="log"></div><form id="f"><input id="t" placeholder="Scrivi… @CoCode chiama il pollo" maxlength="1000" autocomplete="off"><button>Invia</button></form></main>
+</div>
+<script>
+const $ = id => document.getElementById(id), code = new URLSearchParams(location.search).get('stanza');
+let token = localStorage.token, ws, seen = null, audio;
+const api = async (p, b) => { const r = await fetch('/api/' + p, { method: 'POST', body: JSON.stringify({ token, ...b }) }); const d = await r.json(); if (!r.ok) throw new Error(d.errore || 'Errore'); return d; };
+const el = (tag, text) => Object.assign(document.createElement(tag), { textContent: text });
+async function auth(kind) {
+  try { token = localStorage.token = (await api(kind, { user: $('u').value, pw: $('p').value })).token; start(); }
+  catch (e) { alert(e.message); }
+}
+$('in').onclick = () => auth('accedi'); $('reg').onclick = () => auth('registra');
+$('new').onclick = async () => location.search = '?stanza=' + (await api('nuova', { name: $('rn').value })).code;
+$('inv').onclick = () => navigator.clipboard.writeText(location.href).then(() => $('inv').textContent = 'Link copiato!');
+function coccode() {
+  $('pollo').classList.remove('salta'); void $('pollo').offsetWidth; $('pollo').classList.add('salta');
+  if (!audio) return;
+  [0, .13, .26].forEach((q, i) => {
+    const o = audio.createOscillator(), g = audio.createGain(), s = audio.currentTime + q, d = i === 2 ? .3 : .09;
+    o.type = 'sawtooth'; o.frequency.setValueAtTime(i === 2 ? 800 : 500, s); o.frequency.exponentialRampToValueAtTime(350, s + d);
+    g.gain.setValueAtTime(.08, s); g.gain.exponentialRampToValueAtTime(.001, s + d);
+    o.connect(g).connect(audio.destination); o.start(s); o.stop(s + d);
+  });
+}
+function render(r) {
+  $('log').replaceChildren(...r.msgs.map(m => { const p = el('p', `${m.name}: ${m.text}`); if (m.name === 'CoCode') p.className = 'c'; return p; }));
+  $('log').scrollTop = 1e9;
+  $('tasks').replaceChildren(...r.tasks.map(t => {
+    const li = el('li', `${t.testo} (${t.chi}${t.scadenza ? ', ' + t.scadenza : ''}) `);
+    if (t.fatto) li.className = 'f'; else { const b = el('button', '✓'); b.onclick = () => ws.send(JSON.stringify({ fatto: t.id })); li.append(b); }
+    return li;
+  }));
+  $('uova').textContent = '🥚'.repeat(r.tasks.filter(t => t.fatto).length);
+  const n = JSON.stringify(r.msgs.filter(m => m.name === 'CoCode').slice(-1));
+  if (seen !== null && n !== seen) coccode();
+  seen = n;
+}
+function connect() {
+  ws = new WebSocket(`${location.protocol === 'https:' ? 'wss' : 'ws'}://${location.host}/api/ws?stanza=${encodeURIComponent(code)}&token=${token}`);
+  ws.onmessage = e => render(JSON.parse(e.data));
+  ws.onclose = () => setTimeout(connect, 3000);
+}
+$('f').onsubmit = e => { e.preventDefault(); audio = audio || new AudioContext(); if (ws.readyState === 1 && $('t').value.trim()) { ws.send(JSON.stringify({ text: $('t').value })); $('t').value = ''; } };
+async function start() {
+  $('login').hidden = !!token;
+  if (!token) return;
+  let rooms;
+  try { rooms = await api('stanze'); } catch { token = ''; delete localStorage.token; return start(); }
+  if (code) { $('chat').hidden = false; connect(); }
+  else { $('home').hidden = false; $('list').replaceChildren(...Object.entries(rooms).map(([c, n]) => { const a = el('a', n); a.href = '?stanza=' + c; return a; })); }
+}
+fetch('pollo.glb', { method: 'HEAD' }).then(r => {
+  if (!r.ok) return;
+  document.head.append(Object.assign(el('script'), { type: 'module', src: 'https://cdn.jsdelivr.net/npm/@google/model-viewer@4.0.0/dist/model-viewer.min.js' }));
+  $('pollo').innerHTML = '<model-viewer class="av" src="pollo.glb" camera-controls auto-rotate></model-viewer>';
+});
+start();
+</script></body></html>
